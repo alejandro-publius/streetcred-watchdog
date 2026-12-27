@@ -219,7 +219,7 @@ absorbed quietly, because the previous number was used on this page as evidence 
 project had kept its dependencies honest.
 
 **Post-submission check, 2026-12-27.** On Python 3.12 the offline suite passed
-700 tests with 4 skips using the dev extra and 726 with the cloud extra.
+701 tests with 4 skips using the dev extra and 727 with the cloud extra.
 [The calibration regressions](docs/PATTERNS.md#which-decisions-can-change-the-311-threshold)
 use synthetic snapshots. To [verify the dated figures](CONTRIBUTING.md#verifying-the-dated-figures),
 install both extras and run `./tools/check.sh`. It reads the archived ledger and
@@ -234,9 +234,9 @@ cd streetcred-watchdog
 python3.11 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"          # two runtime dependencies: httpx and google-adk
 
-pytest -q                        # 700 pass, 4 skip, no network, no credentials
+pytest -q                        # 701 pass, 4 skip, no network, no credentials
 # The 4 skips are honest, not hidden: they need the Google client libraries.
-# pip install -e ".[dev,cloud]"  then pytest -q reports the full 726
+# pip install -e ".[dev,cloud]"  then pytest -q reports the full 727
 python -m corner_watchdog --ledger state/ledger.html run --cycles 2  # live DataSF
 open state/ledger.html           # keep the archived ledger in docs/ intact
 ```
@@ -323,7 +323,7 @@ What was considered and turned down, and why, is in [`docs/CONSIDERED_AND_REJECT
 | `src/prompts/` | Both prompts in full, with ten worked examples the test suite parses. |
 | `src/corner_watchdog/live.py` | The live path. Implements the interface, refuses every verb. |
 | `src/corner_watchdog/ledger.py` | The journal as a page, restraint rate on top, declines at full size. |
-| `tests/` | 726 of them with the cloud extra, including synthetic calibration regressions. |
+| `tests/` | 727 of them with the cloud extra, including synthetic calibration regressions. |
 | `LOG.md`, `DECISIONS.md` | What was found by running it, and what was decided and rejected. |
 
 ## A note on the radius

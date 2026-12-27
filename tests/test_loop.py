@@ -503,3 +503,39 @@ def test_the_manifest_is_written_even_when_nothing_was_acted_on(tmp_path):
     assert "artefacts: 0" in body
     assert "Nothing in this directory was sent" in body
     assert "did not warrant touching anything" in body
+
+
+def test_manual_cycles_keep_distinct_journal_and_outbox_ids_across_invocations(tmp_path, monkeypatch):
+    """A new command must not look like a redelivery of the previous cycle-1."""
+    from uuid import UUID
+
+    from corner_watchdog.calibrate import review
+
+    async def watched(*args):
+        return [corner()]
+
+    state, outbox = tmp_path / "state", tmp_path / "outbox"
+    store = LocalJsonStore(state)
+    store.put_snapshot(snap(reports=0))
+    synthetic = FakeFetcher(*(snap(reports=n) for n in (15, 30, 45, 60)))
+    batches = iter((UUID(int=1), UUID(int=2)))
+    monkeypatch.setattr("corner_watchdog.cli.uuid4", lambda: next(batches))
+    monkeypatch.setattr("corner_watchdog.cli._ensure_watched", watched)
+    monkeypatch.setattr("corner_watchdog.observer.DataSFFetcher", lambda: synthetic)
+    monkeypatch.setenv("TRIAGE", "rule")
+    monkeypatch.setenv("DAILY_TOKEN_BUDGET", "0")
+
+    for _ in range(2):
+        assert cli_main([
+            "--state", str(state), "--outbox", str(outbox), "run", "--cycles", "2", "--no-ledger",
+        ]) == 0
+
+    rows = store.read_journal()
+    ids = [r["runId"] for r in rows]
+    assert len(set(ids)) == 4
+    assert [r["run_id"] for r in json.loads((state / "runs.json").read_text())] == ids
+    assert all((outbox / run_id / "MANIFEST.txt").is_file() for run_id in ids)
+
+    replay = review(rows + rows, store.get_calibration())
+    assert replay.escalations == 4
+    assert replay.excluded == {"duplicate": 4}

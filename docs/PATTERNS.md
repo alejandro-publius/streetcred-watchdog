@@ -105,8 +105,11 @@ journal and stay out of the public diary payload.
 
 The review requires at least 20 eligible decisions and a strict majority of
 declines. It uses successful two-tier decisions from manual, cron and hourly
-sweeps. Each run ID and corner slug counts once. Conflicting signals or
-act/decline choices among eligible repeats disqualify the group. A requested
+sweeps. Each run ID and corner slug counts once. Manual run IDs include a
+UUID for the invocation and the cycle number, so separate commands keep
+their own evidence and dry-run outboxes. A redelivered message keeps its
+original ID. Conflicting signals or choices among eligible repeats
+disqualify the group. A requested
 action blocked by the budget still counts as agreement. Earlier bars,
 mixed changes and legacy entries without provenance cannot support a step.
 The original five reported outcomes remain part of the historical record.
