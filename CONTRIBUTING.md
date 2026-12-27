@@ -7,21 +7,22 @@ is what you need to know.
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[dev,cloud]" 'ruff==0.16.6'
 ./tools/check.sh
 ```
 
-`check.sh` runs everything a CI job would: lint, the full test suite, and the checks a
-linter cannot make. It needs no network, no credentials and no cloud account. If
-it passes on your machine it passes on mine.
+CI uses the dev extra for lint and offline tests. The full local check also
+needs the cloud extra to collect the server tests and verify the full suite
+size. After installation the checks need no network, credentials or cloud
+account. A shallow clone contains the evidence for the dated figures.
 
 To watch the thing actually work:
 
 ```bash
 python -m corner_watchdog doctor            # 20 checks before you trust any output
-python -m corner_watchdog run --cycles 1    # a real sweep against live DataSF
-python -m corner_watchdog rehearse          # exercises the half a quiet city never does
-open docs/ledger.html
+python -m corner_watchdog --ledger state/ledger.html run --cycles 1  # live DataSF
+python -m corner_watchdog rehearse
+open state/ledger.html
 ```
 
 ## The one rule
@@ -102,15 +103,50 @@ Two house rules, both checked by `tools/check.sh`:
   is unknown. The prompt examples in `src/prompts/` use real corner records and
   label every constructed change as constructed.
 
-Counts that move with every cycle are checked rather than trusted. After running
-cycles, refresh the documents and read the diff:
+After changing tests or the roster, refresh current counts and read the diff.
 
 ```bash
 python tools/check_numbers.py --fix
 ```
 
-`check.sh` fails if a stated figure disagrees with the repository. Fix the
-document, not the checker.
+`--fix` leaves historical figures alone and fails if they disagree with the
+archive. Use `--ledger state/ledger.html` for new runs so the default output
+path does not overwrite the archived ledger.
+
+## Verifying the dated figures
+
+`tools/check_numbers.py` verifies the archived files against recorded SHA-256
+digests. It decodes each JSON trace in `docs/ledger.html` and checks for
+duplicate timestamp and corner pairs, missing corners and misplaced rehearsal
+records. The 2026-08-20 render groups each complete sweep under one timestamp.
+Some entries predate run IDs. The 175 observations exclude the 6 rehearsals.
+The records show 171 rule decisions, 4 triage decisions and no tier-two calls.
+The historical submission attributed those four to tier two. The README
+uses the records, and the submitted text remains intact.
+
+The agent's September count comes from a per-file pytest collection in
+[`tools/evidence/f41240e-pytest.txt`](tools/evidence/f41240e-pytest.txt).
+The checker sums the rows, and it collects today's suite independently.
+Its scope is this agent. It does not verify the separate display project or
+the combined figure in the historical write-up.
+
+To reproduce the archive independently, start at the root of a clone with
+the September commit in its history. The commands use a disposable local clone.
+They compare both files and run the historical tests under Python 3.12.
+
+```bash
+repo=$(pwd)
+snapshot=$(mktemp -d)
+git clone --local --no-checkout "$repo" "$snapshot"
+cd "$snapshot"
+git switch --detach f41240e5e01b25b070d37e1f357086e6c241d81c
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -e ".[dev,cloud]"
+.venv/bin/python -m pytest --collect-only -qq > .venv/collection.txt
+sed '/^$/d' .venv/collection.txt | diff -u "$repo/tools/evidence/f41240e-pytest.txt" -
+diff -q "$repo/docs/ledger.html" docs/ledger.html
+.venv/bin/python -m pytest -q
+```
 
 ## What not to change without discussion
 

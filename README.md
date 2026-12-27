@@ -219,12 +219,11 @@ absorbed quietly, because the previous number was used on this page as evidence 
 project had kept its dependencies honest.
 
 **Post-submission check, 2026-12-27.** On Python 3.12 the offline suite passed
-693 tests with 4 skips using the dev extra and 719 with the cloud extra.
+700 tests with 4 skips using the dev extra and 726 with the cloud extra.
 [The calibration regressions](docs/PATTERNS.md#which-decisions-can-change-the-311-threshold)
-use synthetic snapshots. The dated ledger and submission figures are unchanged.
-On a clean clone, the separate documentation check in `tools/check.sh` still
-compares those figures with today's test collection and the untracked local
-journal. It reports a mismatch even when the tests pass.
+use synthetic snapshots. To [verify the dated figures](CONTRIBUTING.md#verifying-the-dated-figures),
+install both extras and run `./tools/check.sh`. It reads the archived ledger and
+the September test collection separately from the current suite.
 
 ```bash
 git clone https://github.com/alejandro-publius/streetcred-watchdog
@@ -235,11 +234,11 @@ cd streetcred-watchdog
 python3.11 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"          # two runtime dependencies: httpx and google-adk
 
-pytest -q                        # 693 pass, 4 skip, no network, no credentials
+pytest -q                        # 700 pass, 4 skip, no network, no credentials
 # The 4 skips are honest, not hidden: they need the Google client libraries.
-# pip install -e ".[dev,cloud]"  then pytest -q reports the full 719
-python -m corner_watchdog run --cycles 2  # the whole loop, twice, against live DataSF
-open docs/ledger.html            # every decision, restraint rate on top
+# pip install -e ".[dev,cloud]"  then pytest -q reports the full 726
+python -m corner_watchdog --ledger state/ledger.html run --cycles 2  # live DataSF
+open state/ledger.html           # keep the archived ledger in docs/ intact
 ```
 
 Two cycles minutes apart will correctly find that nothing changed, which means the
@@ -264,7 +263,7 @@ claim stops being true, in [`docs/PATTERNS.md`](docs/PATTERNS.md).
 | Pattern | How it appears here | Status |
 | --- | --- | --- |
 | Event-driven fan-out | The observer publishes escalations to a bus; the actor subscribes and never reads the observer's state. Locally the bus is an in-process call that round-trips through JSON, so a payload Pub/Sub could not carry fails here rather than in production. | built |
-| Cost-routed cascade | A deterministic floor answers most deltas for free, Gemma takes the ambiguous middle, and Gemini only ever sees escalations. Across 175 real evaluations, the number that would have reached tier two is four. | built |
+| Cost-routed cascade | A deterministic floor handles routine cases. Across 175 real evaluations, tier one weighed 4 changes. Tier two received 0 escalations. | built |
 | Human-in-the-loop | `flag` is a first-class action, mandatory alongside any redraft on a new fatality. The live path additionally refuses to send until a human has read a full dry-run outbox and agreed with every letter in it. | built as a gate |
 | Decline queue | Declines are journaled by the observer at the moment they are made, never routed through the expensive tier, and rendered at the same visual weight as actions. | built |
 | Review and critique verifier | StreetCred recomputes every figure in an agent-written letter from the corner's own record and stores its own answer, recording disagreement as `selfReportDisputed`. The agent does not get to mark its own homework. | planned, not deployed |
@@ -324,7 +323,7 @@ What was considered and turned down, and why, is in [`docs/CONSIDERED_AND_REJECT
 | `src/prompts/` | Both prompts in full, with ten worked examples the test suite parses. |
 | `src/corner_watchdog/live.py` | The live path. Implements the interface, refuses every verb. |
 | `src/corner_watchdog/ledger.py` | The journal as a page, restraint rate on top, declines at full size. |
-| `tests/` | 719 of them with the cloud extra, including synthetic calibration regressions. |
+| `tests/` | 726 of them with the cloud extra, including synthetic calibration regressions. |
 | `LOG.md`, `DECISIONS.md` | What was found by running it, and what was decided and rejected. |
 
 ## A note on the radius
