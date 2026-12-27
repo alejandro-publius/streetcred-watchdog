@@ -1,48 +1,25 @@
-"""The outcome loop: what the journal says about tier one's own bar.
+"""Bounded review of the 311 escalation threshold.
 
-`Calibration` has enforced its bounds and journaled every change since the first
-week, and nothing ever called `adjust`. Disclosed-but-dead code is worse than
-absent code, because the disclosure reads as a feature and the reviewer who
-checks finds a mechanism that has never run. So it is wired here.
+A tier-two decline measures disagreement. Neither tier supplies ground truth
+about a street, and tier two never sees what tier one missed. This heuristic
+can only raise the bar, using decisions in the range that the proposed step
+would change under the deterministic policy. A model may depart from that policy.
 
-**The asymmetry is the whole design, and it is not a limitation to apologise
-for.** Tier one's mistakes come in two kinds and only one of them is observable.
-An escalation that tier two then declined is a false positive, and it is written
-down: both tiers left a record on the same entry. A delta that tier one declined
-and that actually mattered is a false negative, and there is no record of it
-anywhere, because tier two never saw it and nothing else looked. Evidence
-therefore only ever supports *raising* the bar. This module will never lower one,
-and the reason is that lowering on the evidence available would be inferring a
-number from data that by construction cannot contain it.
-
-**The floor matters more than the rule.** Five escalations is not a measurement,
-it is an anecdote, and an agent that retunes itself on five samples is the exact
-confident wrongness this repository is written against. So there is a minimum,
-the review refuses below it, and the refusal is journaled in the same shape an
-adjustment is. A run that declines to retune has made a decision, not skipped a
-step, which is the same claim this project makes about its declines.
+The observer records the bar at decision time. A new bar needs its own
+evidence, even when the same journal is read again on every quiet cycle.
 """
 
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
 from .schema import Calibration
 
-# Below this many escalations with a tier two outcome, no threshold moves. Set
-# to twenty because the bar being tuned is a 311 swing, weekly variance is the
-# noise it has to clear, and a handful of corners in one quiet fortnight cannot
-# distinguish the two.
+# A policy floor. Observations from the same street can be correlated.
 MIN_EVIDENCE = 20
-
-# Only acted on when more than this share of escalations were declined by tier
-# two. At exactly half the tiers disagree as often as they agree, which is not
-# evidence that the bar is wrong so much as that the middle is genuinely
-# ambiguous, which is what the middle is for.
-MAX_FALSE_POSITIVE_RATE = 0.5
-
-# One step, and a small one. A bar that can jump is a bar that can oscillate.
+MAX_DECLINE_RATE = 0.5
 STEP = 5
 
 
@@ -57,20 +34,30 @@ class CalibrationReview:
     key: str | None = None
     before: int | None = None
     after: int | None = None
+    proposed: int | None = None
+    excluded: dict[str, int] = field(default_factory=dict)
 
     @property
-    def false_positive_rate(self) -> float:
-        return self.declined_at_tier_two / self.escalations if self.escalations else 0.0
+    def decline_rate(self) -> float | None:
+        return self.declined_at_tier_two / self.escalations if self.escalations else None
+
+    @property
+    def false_positive_rate(self) -> float | None:
+        """Historical name for the observed decline share. No external labels exist."""
+        return self.decline_rate
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "escalations": self.escalations,
             "declinedAtTierTwo": self.declined_at_tier_two,
+            "declineRate": self.decline_rate,
             "adjusted": self.adjusted,
             "reason": self.reason,
             "key": self.key,
             "before": self.before,
             "after": self.after,
+            "proposed": self.proposed,
+            "excluded": dict(self.excluded),
         }
 
     def summary(self) -> str:
@@ -84,40 +71,85 @@ class Outcomes:
     escalations: int = 0
     declined_at_tier_two: int = 0
     corners: set[str] = field(default_factory=set)
+    excluded: Counter[str] = field(default_factory=Counter)
 
 
-def outcomes_from(journal: list[dict[str, Any]]) -> Outcomes:
-    """Escalations that reached tier two, and how many it then declined.
+def _declined(entry: dict[str, Any]) -> bool:
+    # A budget-blocked act is agreement, even when the outbox is empty.
+    return not (entry["tier2"].get("actions") or entry.get("actions") or entry.get("intents"))
 
-    Entries carrying an `error` are excluded. A deliberation that broke is not
-    evidence that tier one was wrong to escalate, and letting a bug feed back
-    into the thresholds would let the agent tune itself away from its own faults.
+
+def _exclusion(entry: dict[str, Any], before: int, proposed: int) -> str | None:
+    """Explain why a two-tier record cannot inform this particular step."""
+    tier1 = entry["tier1"]
+    if entry.get("trigger") not in ("cron", "hourly", "manual"):
+        return "unverifiedTrigger"
+    if tier1.get("basis") != "triage" or tier1.get("byRule") is not False:
+        return "outsideTriage"
+    bar, change = tier1.get("reports311Bar"), tier1.get("reports311Change")
+    if type(bar) is not int or type(change) is not int:
+        return "noIsolated311Evidence"
+    if bar != before:
+        return "differentBar"
+    if not before <= abs(change) < proposed:
+        return "outsideStep"
+    if not all(isinstance(entry.get(k), str) and entry[k].strip() for k in ("runId", "slug")):
+        return "missingIdentity"
+    # Every journal writer records a signed choice and both execution lists.
+    # A partial record must never supply a decline by default.
+    reasoning = entry["tier2"].get("reasoning")
+    if not isinstance(reasoning, str) or not reasoning.strip():
+        return "incompleteOutcome"
+    for items in (entry["tier2"].get("actions"), entry.get("actions"), entry.get("intents")):
+        if not isinstance(items, list) or not all(isinstance(s, str) and s.strip() for s in items):
+            return "incompleteOutcome"
+    return None
+
+
+def outcomes_from(
+    journal: list[dict[str, Any]], *, step: tuple[int, int] | None = None,
+) -> Outcomes:
+    """Count judged escalations, optionally restricting them to a proposed step.
+
+    Without a step this is the historical diagnostic across all signals.
+    A review always supplies one. Errors and escalations that never reached
+    tier two carry no decision and are outside both counts.
     """
     out = Outcomes()
+    groups: dict[tuple[str, str], list[tuple[int, bool]]] = defaultdict(list)
     for entry in journal:
-        if entry.get("error"):
+        if not isinstance(entry, dict) or entry.get("error"):
             continue
-        tier1 = entry.get("tier1") or {}
-        if not tier1.get("significant"):
+        tier1, tier2 = entry.get("tier1"), entry.get("tier2")
+        if not isinstance(tier1, dict) or tier1.get("significant") is not True:
             continue
-        # Only a delta that actually reached tier two carries an outcome. One
-        # stopped by the budget was never judged, and counting it either way
-        # would be inventing a verdict nobody reached.
-        if not entry.get("tier2"):
+        if not isinstance(tier2, dict) or not tier2:
             continue
+        if step is None:
+            out.escalations += 1
+            out.declined_at_tier_two += int(_declined(entry))
+            if isinstance(entry.get("slug"), str) and entry["slug"]:
+                out.corners.add(entry["slug"])
+            continue
+
+        why = _exclusion(entry, *step)
+        if why:
+            out.excluded[why] += 1
+            continue
+        groups[entry["runId"], entry["slug"]].append((tier1["reports311Change"], _declined(entry)))
+
+    # One observation per corner per sweep. A redelivery can get a new
+    # timestamp and even a different verdict. Never let row order settle it.
+    for (_, slug), rows in groups.items():
+        if len(set(rows)) != 1:
+            out.excluded["conflict"] += len(rows)
+            continue
+        if len(rows) > 1:
+            out.excluded["duplicate"] += len(rows) - 1
         out.escalations += 1
-        if entry.get("slug"):
-            out.corners.add(entry["slug"])
-        # An entry with no actions is not always a decline: tier two may have
-        # chosen to act and had every one of those actions refused by the daily
-        # action budget. That is agreement blocked by money, not tier two
-        # disagreeing with tier one's escalation, and it is the same distinction
-        # `ledger._wanted_to_act` makes for the public restraint rate. Counting
-        # it as a decline here would let a starved budget, rather than tier
-        # two's own judgment, argue for raising the threshold.
-        wanted_to_act = bool(entry.get("intents")) and not (entry.get("actions") or [])
-        if not (entry.get("actions") or []) and not wanted_to_act:
-            out.declined_at_tier_two += 1
+        _, declined = rows[0]
+        out.declined_at_tier_two += int(declined)
+        out.corners.add(slug)
     return out
 
 
@@ -128,63 +160,44 @@ def review(
     min_evidence: int = MIN_EVIDENCE,
 ) -> CalibrationReview:
     """Read the outcomes, and move at most one threshold, upward, or refuse."""
-    out = outcomes_from(journal)
+    if min_evidence <= 0:
+        raise ValueError("min_evidence must be positive")
+    key = "reports_311_jump"
+    before = calibration.reports_311_jump
+    proposed = min(before + STEP, calibration.bounds[key][1])
+    out = outcomes_from(journal, step=(before, proposed))
 
-    if out.escalations < min_evidence:
+    def result(reason: str, *, adjusted: bool = False) -> CalibrationReview:
         return CalibrationReview(
-            out.escalations,
-            out.declined_at_tier_two,
-            adjusted=False,
-            reason=(
-                f"{out.escalations} escalation(s) have reached tier two and this review "
-                f"needs {min_evidence} before it will move a threshold. Nothing was "
-                "adjusted. That is a decision about the evidence, not a step that was "
-                "skipped: retuning on a handful of samples would move the bar on noise."
-            ),
+            out.escalations, out.declined_at_tier_two, adjusted, reason,
+            key=key, before=before, after=calibration.reports_311_jump,
+            proposed=proposed, excluded=dict(out.excluded),
+        )
+
+    if proposed <= before:
+        return result(f"{key} is already at {before} and its ceiling refused the move.")
+
+    band = f"311-only swings of {before} to {proposed - 1} at the current bar of {before}"
+    if out.escalations < min_evidence:
+        return result(
+            f"{out.escalations} distinct escalation(s) reached tier two for {band}. "
+            f"This review needs {min_evidence} before it will move a threshold. Nothing was "
+            "adjusted. That is a decision about the evidence, not a step that was skipped."
         )
 
     rate = out.declined_at_tier_two / out.escalations
-    if rate <= MAX_FALSE_POSITIVE_RATE:
-        return CalibrationReview(
-            out.escalations,
-            out.declined_at_tier_two,
-            adjusted=False,
-            reason=(
-                f"tier two declined {out.declined_at_tier_two} of {out.escalations} "
-                f"escalations, {rate:.0%}, at or under the {MAX_FALSE_POSITIVE_RATE:.0%} bar. "
-                "Tier one's threshold is doing its job and nothing was adjusted."
-            ),
-        )
-
-    key = "reports_311_jump"
-    before = getattr(calibration, key)
-    moved = calibration.adjust(
-        key,
-        before + STEP,
-        evidence=(
-            f"tier two declined {out.declined_at_tier_two} of {out.escalations} escalations "
-            f"across {len(out.corners)} corner(s), {rate:.0%}, so tier one escalated more "
-            "than the expensive tier found worth acting on."
-        ),
+    evidence = (
+        f"Tier two declined {out.declined_at_tier_two} of {out.escalations} escalations "
+        f"for {band} across {len(out.corners)} corner(s) ({rate:.1%})."
     )
-    after = getattr(calibration, key)
-    if not moved:
-        return CalibrationReview(
-            out.escalations, out.declined_at_tier_two, adjusted=False,
-            reason=(
-                f"tier two declined {rate:.0%} of escalations, which calls for a higher bar, "
-                f"but {key} is already at {before} and its ceiling refused the move."
-            ),
-            key=key, before=before, after=after,
-        )
+    if rate <= MAX_DECLINE_RATE:
+        return result(f"{evidence} The share did not exceed {MAX_DECLINE_RATE:.0%}. Nothing was adjusted.")
 
-    return CalibrationReview(
-        out.escalations, out.declined_at_tier_two, adjusted=True,
-        reason=(
-            f"tier two declined {out.declined_at_tier_two} of {out.escalations} escalations, "
-            f"{rate:.0%}, so {key} was raised from {before} to {after}. Only raised, never "
-            "lowered: a delta tier one declined that mattered leaves no record anywhere, so "
-            "no evidence here can ever argue for a lower bar."
-        ),
-        key=key, before=before, after=after,
+    moved = calibration.adjust(key, before + STEP, evidence=evidence)
+    if not moved:
+        return result(f"{evidence} Calibration refused the move.")
+    return result(
+        f"{evidence} Raised {key} from {before} to {proposed}. "
+        "This measures disagreement. Missed escalations remain unobserved.",
+        adjusted=True,
     )

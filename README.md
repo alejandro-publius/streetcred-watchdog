@@ -16,13 +16,13 @@ not to do.
 
 ![The rendered ledger: a 100 percent restraint rate broken down into what a rule settled and what a tier actually weighed, from a real cycle against live DataSF on 2026-08-20](docs/ledger-screenshot.png)
 
-That page is [`docs/ledger.html`](docs/ledger.html), committed as it was rendered. Three
-commands reproduce the loop that made it:
+That page is [`docs/ledger.html`](docs/ledger.html), committed as it was rendered.
+These commands exercise the loop offline. The live quick start is below.
 
 ```bash
 git clone https://github.com/alejandro-publius/streetcred-watchdog && cd streetcred-watchdog
 python3.11 -m venv .venv && source .venv/bin/activate && pip install -e ".[dev]"
-pytest -q   # 671 pass, 4 skip, offline; the full quickstart, including the live loop, is below
+pytest -q
 ```
 
 **The ledger: [`docs/ledger.html`](docs/ledger.html)** &middot;
@@ -210,13 +210,21 @@ that flatters the system is worth less than one that explains itself.
 Verified from a clean clone into a fresh virtual environment: 64 packages installed as of
 2026-09-07 (63 the last time this was measured, 2026-08-26), including pip itself and the
 project, three of them Google (`google-adk`, and `google-genai` and `google-auth`
-beneath it). With the cloud extra added on top, all 698 tests green with no network and
-no credentials.
+beneath it). That snapshot recorded 671 passes and 4 skips with the dev extra.
+The offline run with the cloud extra finished with all 698 tests green and no credentials.
 
-That count was 15, and none of them were Google, until tier two became an ADK agent. The
+The package count was 15, and none of them were Google, until tier two became an ADK agent. The
 jump is what adopting a framework actually costs, and it is stated here rather than
 absorbed quietly, because the previous number was used on this page as evidence that the
 project had kept its dependencies honest.
+
+**Post-submission check, 2026-12-27.** On Python 3.12 the offline suite passed
+693 tests with 4 skips using the dev extra and 719 with the cloud extra.
+[The calibration regressions](docs/PATTERNS.md#which-decisions-can-change-the-311-threshold)
+use synthetic snapshots. The dated ledger and submission figures are unchanged.
+On a clean clone, the separate documentation check in `tools/check.sh` still
+compares those figures with today's test collection and the untracked local
+journal. It reports a mismatch even when the tests pass.
 
 ```bash
 git clone https://github.com/alejandro-publius/streetcred-watchdog
@@ -227,9 +235,9 @@ cd streetcred-watchdog
 python3.11 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"          # two runtime dependencies: httpx and google-adk
 
-pytest -q                        # 671 pass, 4 skip, no network, no credentials
+pytest -q                        # 693 pass, 4 skip, no network, no credentials
 # The 4 skips are honest, not hidden: they need the Google client libraries.
-# pip install -e ".[dev,cloud]"  then pytest -q reports the full 698
+# pip install -e ".[dev,cloud]"  then pytest -q reports the full 719
 python -m corner_watchdog run --cycles 2  # the whole loop, twice, against live DataSF
 open docs/ledger.html            # every decision, restraint rate on top
 ```
@@ -260,7 +268,7 @@ claim stops being true, in [`docs/PATTERNS.md`](docs/PATTERNS.md).
 | Human-in-the-loop | `flag` is a first-class action, mandatory alongside any redraft on a new fatality. The live path additionally refuses to send until a human has read a full dry-run outbox and agreed with every letter in it. | built as a gate |
 | Decline queue | Declines are journaled by the observer at the moment they are made, never routed through the expensive tier, and rendered at the same visual weight as actions. | built |
 | Review and critique verifier | StreetCred recomputes every figure in an agent-written letter from the corner's own record and stores its own answer, recording disagreement as `selfReportDisputed`. The agent does not get to mark its own homework. | planned, not deployed |
-| Bounded self-calibration | `calibrate.review` runs every cycle, reads what tier two did with tier one's escalations, and raises at most one threshold inside hard bounds, never lowering one because a false negative leaves no record to learn from. Threshold nudging, not model retraining. | built and wired; on the current journal it refuses, 5 outcomes against a floor of 20 |
+| Bounded self-calibration | [Which decisions can change the 311 threshold?](docs/PATTERNS.md#which-decisions-can-change-the-311-threshold) Each increase needs 20 distinct decisions at the current threshold in the range the step would affect. The cycle report explains exclusions. | wired and tested offline. The historical review refused with 5 outcomes. |
 
 ## Why the declines are the product
 
@@ -316,7 +324,7 @@ What was considered and turned down, and why, is in [`docs/CONSIDERED_AND_REJECT
 | `src/prompts/` | Both prompts in full, with ten worked examples the test suite parses. |
 | `src/corner_watchdog/live.py` | The live path. Implements the interface, refuses every verb. |
 | `src/corner_watchdog/ledger.py` | The journal as a page, restraint rate on top, declines at full size. |
-| `tests/` | 698 of them. The cases where a naive implementation produces a confident lie. |
+| `tests/` | 719 of them with the cloud extra, including synthetic calibration regressions. |
 | `LOG.md`, `DECISIONS.md` | What was found by running it, and what was decided and rejected. |
 
 ## A note on the radius

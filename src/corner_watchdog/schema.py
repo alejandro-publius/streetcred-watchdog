@@ -257,6 +257,11 @@ class Tier1Verdict:
     # it. Optional because the journal is append only and entries written before
     # the field existed cannot gain it.
     decided_by: str | None = None
+    # Stamped by the observer only for a 311-only escalation. The actor may
+    # receive it after calibration has moved, so a later store read cannot
+    # tell us which bar the observer actually used.
+    reports_311_bar: int | None = None
+    reports_311_change: int | None = None
 
     @property
     def involved_judgment(self) -> bool:
@@ -271,6 +276,8 @@ class Tier1Verdict:
             "byRule": self.by_rule,
             "basis": self.basis,
             "decidedBy": self.decided_by,
+            "reports311Bar": self.reports_311_bar,
+            "reports311Change": self.reports_311_change,
         })
 
 
@@ -336,7 +343,11 @@ class JournalEntry:
 
     def to_ingest_payload(self) -> dict[str, Any]:
         """The wire shape StreetCred's /api/agent/report validates."""
-        return {"kind": "journal_entry", **self.to_dict()}
+        payload = {"kind": "journal_entry", **self.to_dict()}
+        # Calibration provenance stays in the agent's own journal.
+        payload["tier1"].pop("reports311Bar", None)
+        payload["tier1"].pop("reports311Change", None)
+        return payload
 
 
 @dataclass
