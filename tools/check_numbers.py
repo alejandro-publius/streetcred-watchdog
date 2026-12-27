@@ -10,35 +10,122 @@ project itself, which is why it is now a build step rather than a resolution.
 
     python tools/check_numbers.py
 
-Facts are read from the repository, never asserted here. Each rule names a
-regular expression whose first group must equal the live value. If a document
-legitimately needs to quote a stale figure, it should say the date it was true
-and use wording the pattern does not match, rather than this file gaining an
-exception.
+Each rule names the evidence its figure describes. The historical ledger and
+submission do not grow when today's suite or local journal grows.
 """
 
 from __future__ import annotations
 
+import hashlib
+import html
 import json
 import re
 import subprocess
 import sys
+from collections import defaultdict
+from datetime import datetime
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 
 
-def live_facts() -> dict[str, int]:
-    """What is actually true, counted now."""
-    journal = REPO / "state" / "journal.jsonl"
-    entries = 0
-    if journal.exists():
-        entries = sum(1 for line in journal.read_text().splitlines() if line.strip())
+# Both artefacts come from f41240e5e01b25b070d37e1f357086e6c241d81c.
+# The receipt is the full pytest collection by file at that revision.
+# CONTRIBUTING.md gives the independent reproduction, including a full run.
+# Pin the inputs, so a partial ledger and a matching edit to its headline
+# cannot pass together. Reading text normalises CRLF in Windows checkouts.
+LEDGER = "docs/ledger.html"
+RECEIPT = "tools/evidence/f41240e-pytest.txt"
+DIGESTS = {
+    LEDGER: "2a8c2f65171d9cbfe5764f2694211af9413fe5ad8062a8a3f36f606d3991a408",
+    RECEIPT: "e922c84620e01d4bd31d93c1d74a5922a2500adbe9ff442a6c4021291287f696",
+}
 
-    watched = REPO / "data" / "watched.json"
-    corners = 0
-    if watched.exists():
-        corners = len(json.loads(watched.read_text()).get("corners") or [])
+
+def _read_archive(name: str) -> str:
+    text = (REPO / name).read_text(encoding="utf-8")
+    if hashlib.sha256(text.encode()).hexdigest() != DIGESTS[name]:
+        raise ValueError(f"{name} differs from the archived evidence. See CONTRIBUTING.md to reproduce it.")
+    return text
+
+
+def archived_tests(text: str) -> int:
+    """Sum a real pytest --collect-only -qq receipt, with one row per module."""
+    counts: dict[str, int] = {}
+    for line in text.splitlines():
+        match = re.fullmatch(r"(tests/test_\w+\.py): ([1-9]\d*)", line)
+        if not match or match[1] in counts:
+            raise ValueError(f"{RECEIPT}: malformed or repeated module: {line!r}")
+        counts[match[1]] = int(match[2])
+    if "tests/test_server.py" not in counts:
+        raise ValueError(f"{RECEIPT}: cloud tests missing from the archived collection")
+    return sum(counts.values())
+
+
+def ledger_facts(text: str) -> dict[str, int]:
+    """Read this frozen render's escaped JSON, independently of its headline.
+
+    The historical renderer emits one trace per article. Some records predate
+    run IDs, but every sweep in this snapshot has its own timestamp and visits
+    every corner once. Require that shape instead of counting HTML fragments.
+    """
+    journal, marker, rehearsal = text.partition('<section class="rehearsal">')
+    if not marker or marker in rehearsal or not text.rstrip().endswith("</html>"):
+        raise ValueError(f"{LEDGER}: incomplete ledger or missing rehearsal boundary")
+
+    sweeps: dict[datetime, set[str]] = defaultdict(set)
+    seen = set()
+    by_rule = triaged = deliberated = 0
+    for section, constructed in ((journal, False), (rehearsal, True)):
+        records = re.findall(
+            r'<details class="trace"><summary>[^<]+</summary><pre>([^<]+)</pre></details>', section
+        )
+        if not records or not (
+            len(records) == section.count('<article class="entry ')
+            == section.count('</article>') == section.count('<details class="trace">')
+        ):
+            raise ValueError(f"{LEDGER}: missing or incomplete journal trace")
+        for raw in records:
+            entry = json.loads(html.unescape(raw))
+            if not isinstance(entry, dict):
+                raise ValueError(f"{LEDGER}: a journal record must be an object")
+            ts, slug, trigger = entry.get("ts"), entry.get("slug"), entry.get("trigger")
+            instant = datetime.fromisoformat(ts) if isinstance(ts, str) else None
+            tier = entry.get("tier1")
+            if (
+                instant is None or instant.tzinfo is None
+                or not isinstance(slug, str) or not slug.strip()
+                or not isinstance(tier, dict) or type(tier.get("byRule")) is not bool
+                or type(tier.get("significant")) is not bool
+                or not isinstance(tier.get("reason"), str) or not tier["reason"].strip()
+                or not isinstance(entry.get("actions"), list) or not isinstance(entry.get("intents"), list)
+            ):
+                raise ValueError(f"{LEDGER}: incomplete journal record")
+            allowed = ("rehearsal",) if constructed else ("cron", "manual", "hourly")
+            if trigger not in allowed:
+                raise ValueError(f"{LEDGER}: trigger and ledger section disagree")
+            if (instant, slug) in seen:
+                raise ValueError(f"{LEDGER}: duplicate observation for {slug} at {ts}")
+            seen.add((instant, slug))
+            if constructed:
+                continue
+            sweeps[instant].add(slug)
+            by_rule += tier["byRule"]
+            triaged += not tier["byRule"]
+            deliberated += bool(entry.get("tier2"))
+    if not sweeps or len({frozenset(rows) for rows in sweeps.values()}) != 1:
+        raise ValueError(f"{LEDGER}: incomplete sweep")
+    return {
+        "entries": sum(map(len, sweeps.values())), "rule_settled": by_rule,
+        "triaged": triaged, "deliberated": deliberated,
+    }
+
+
+def live_facts() -> dict[str, int]:
+    """Count dated claims from their archives and current claims from this checkout."""
+    facts = ledger_facts(_read_archive(LEDGER))
+    facts["submission_tests"] = archived_tests(_read_archive(RECEIPT))
+    corners = len(json.loads((REPO / "data/watched.json").read_text())["corners"])
 
     # A partial collection is not a smaller suite, it is a broken interpreter,
     # and the difference is invisible in the output. Run under the wrong python
@@ -50,7 +137,7 @@ def live_facts() -> dict[str, int]:
         [sys.executable, "-m", "pytest", "-q", "--collect-only"],
         capture_output=True, text=True, cwd=REPO,
     )
-    found = re.search(r"(\d+) tests collected", run.stdout)
+    found = re.search(r"^(\d+) tests collected in ", run.stdout, re.M)
     if run.returncode != 0 or not found:
         raise SystemExit(
             f"pytest could not collect the suite under {sys.executable}.\n"
@@ -60,14 +147,16 @@ def live_facts() -> dict[str, int]:
         )
     tests = int(found.group(1))
 
-    return {"entries": entries, "corners": corners, "tests": tests}
+    if not re.search(r"^tests/test_server\.py::", run.stdout, re.M):
+        raise ValueError('The full collection needs the cloud extra. Run pip install -e ".[dev,cloud]".')
+    return {**facts, "corners": corners, "tests": tests}
 
 
 # (document, fact, pattern). The pattern's first group is compared to the fact.
 # Every occurrence must match; a document quoting the same fact twice with two
 # different numbers is the exact drift this catches.
 RULES = [
-    ("README.md", "tests", r"\|\s*Tests\s*\|\s*([\d,]+),"),
+    ("README.md", "submission_tests", r"\|\s*Tests\s*\|\s*([\d,]+),"),
     # Repointed 2026-08-26. The quick-start comment used to carry the full suite
     # count beside `pip install -e ".[dev]"`, which does not install the Google
     # client libraries, so a judge following it saw 652 next to a promise of 678.
@@ -75,12 +164,18 @@ RULES = [
     # documented path now states its own number, which this rule leaves alone
     # because it is a different fact.
     ("README.md", "tests", r"then pytest -q reports the full ([\d,]+)"),
-    ("README.md", "tests", r"all ([\d,]+) tests green"),
+    ("README.md", "tests", r"using the dev extra and ([\d,]+) with the cloud extra"),
+    ("README.md", "submission_tests", r"all ([\d,]+) tests green"),
     ("README.md", "tests", r"\|\s*`tests/`\s*\|\s*([\d,]+) of them"),
     ("README.md", "entries", r"\|\s*Evaluations journaled\s*\|\s*([\d,]+)\s*\|"),
+    ("README.md", "rule_settled", r"made of: ([\d,]+) of the"),
+    ("README.md", "entries", r"made of: [\d,]+ of the ([\d,]+) declines"),
+    ("README.md", "triaged", r"real evaluations, tier one weighed ([\d,]+)"),
+    ("README.md", "deliberated", r"Tier two received ([\d,]+)"),
     ("README.md", "entries", r"Across ([\d,]+) real evaluations"),
     ("README.md", "corners", r"\|\s*Corners watched\s*\|\s*([\d,]+)\s*\|"),
-    ("docs/FAQ.md", "entries", r"Almost\. 171 of the ([\d,]+) declines"),
+    ("docs/FAQ.md", "rule_settled", r"Almost\. ([\d,]+) of the"),
+    ("docs/FAQ.md", "entries", r"Almost\. [\d,]+ of the ([\d,]+) declines"),
     ("docs/social_draft.md", "entries", r"It has made ([\d,]+) decisions"),
     ("docs/social_draft.md", "entries", r"intersections\. ([\d,]+) decisions so far"),
     # CONTRIBUTING.md used to pin the test count here. docs/COPY_MAP.md moved it
@@ -91,7 +186,8 @@ RULES = [
     # The Devpost write-up quotes the suite size. Pinned for the same reason the
     # README's copy is: it is the figure a reader is most likely to check, and
     # the write-up is the document least likely to be reread before submission.
-    ("docs/SUBMISSION.md", "tests", r"([\d,]+) on the agent in"),
+    ("docs/SUBMISSION.md", "entries", r"Across ([\d,]+) real evaluations"),
+    ("docs/SUBMISSION.md", "submission_tests", r"([\d,]+) on the agent in"),
 ]
 
 
@@ -171,14 +267,12 @@ def check_progress(fix: bool) -> list[str]:
 
 
 def main(fix: bool = False) -> int:
-    """Check every stated figure, or rewrite them to match.
-
-    `--fix` exists because the journal grows on every cycle, so any count pinned
-    in prose is stale within hours. Leaving that to be noticed by hand is how the
-    drift happened in the first place. Refreshing is one command, and the check
-    then holds the result.
-    """
-    facts = live_facts()
+    """Refresh current figures only. Historical evidence must pass even with --fix."""
+    try:
+        facts = live_facts()
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"Cannot verify documentation: {exc}", file=sys.stderr)
+        return 1
     problems: list[str] = []
     fixed = 0
     checked = 0
@@ -197,7 +291,7 @@ def main(fix: bool = False) -> int:
             )
             continue
 
-        if fix:
+        if fix and fact in {"tests", "corners"}:
             def replace(match: re.Match[str], fact: str = fact) -> str:
                 whole, stated = match.group(0), match.group(1)
                 return whole.replace(stated, f"{facts[fact]:,}" if "," in stated else str(facts[fact]))
@@ -218,11 +312,10 @@ def main(fix: bool = False) -> int:
 
     problems += check_progress(fix)
 
-    print(f"live facts: {facts}")
+    print(f"verified facts: {facts}")
 
     if fix:
-        print(f"rewrote figures in {fixed} document(s)")
-        return 0
+        print(f"refreshed {fixed} current figure pattern(s)")
 
     print(f"{checked} stated figures checked across {len({r[0] for r in RULES})} documents")
 
@@ -232,7 +325,7 @@ def main(fix: bool = False) -> int:
         for p in problems:
             print(f"  {p}")
         print()
-        print("Run `python tools/check_numbers.py --fix` to refresh them, then read the diff.")
+        print("Use --fix for current figures. Check dated claims against the evidence in CONTRIBUTING.md.")
         print("A number on a page that asks to be trusted is the last place a stale figure")
         print("should be allowed to sit.")
         return 1

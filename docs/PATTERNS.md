@@ -84,25 +84,50 @@ judges against are read from the store on every corner, they persist across
 runs and processes, and they are bounded so no single week can move them past a
 floor or a ceiling.
 
-**The outcome loop is now memory too, and it is the narrowest of the three.**
-`calibrate.review` runs at the end of every cycle, reads what tier two did with
-tier one's escalations, and moves at most one threshold. It only ever raises one,
-and the asymmetry is the design rather than a shortcut: an escalation tier two
-declined is a false positive and both tiers left a record on the same entry, while
-a delta tier one declined that actually mattered is a false negative with no record
-anywhere, because tier two never saw it. Evidence here can only ever argue for a
-higher bar. On the current journal it refuses outright: five escalations have
-reached tier two and the floor is twenty, so nothing moves and the refusal is
-reported. That is the restraint thesis applied to the agent's own knobs.
-
 One thing commonly grouped here is **not** memory in this build. The streak and
 the per-corner history are computed from the journal for the ledger to render;
 nothing reads them to decide anything.
-*Guarded by* `tests/test_calibration.py` for the bounds, the refusal of unknown
-keys and the journaling of every adjustment, and by
-`tests/test_calibrate_outcomes.py` for the loop, mutation tested both ways: let it
-lower a threshold and the asymmetry test goes red, drop the evidence floor and a
-cycle starts writing a journal entry the ledger would count as restraint.
+
+### Which decisions can change the 311 threshold?
+
+In a synthetic regression case, tier two declined 20 mandatory severe-injury
+escalations. Repeating the same review five times used to push the unrelated
+311 threshold from 15 to its ceiling of 40. The record contained no evidence
+about 311. Now the threshold stays at 15.
+
+`calibrate.review` considers one upward step of at most 5 per cycle. At the
+default threshold of 15, only absolute swings of 15 through 19 would cross
+from escalation to decline under the proposed rule. A swing of 20 would
+still qualify. The observer records the signed `tier1.reports311Change` and
+the decision-time `tier1.reports311Bar` only when 311 was the sole change
+in the snapshot counts. These fields travel with the escalation to the
+journal and stay out of the public diary payload.
+
+The review requires at least 20 eligible decisions and a strict majority of
+declines. It uses successful two-tier decisions from manual, cron and hourly
+sweeps. Each run ID and corner slug counts once. Manual run IDs include a
+UUID for the invocation and the cycle number, so separate commands keep
+their own evidence and dry-run outboxes. A redelivered message keeps its
+original ID. Conflicting signals or choices among eligible repeats
+disqualify the group. A requested
+action blocked by the budget still counts as agreement. Earlier bars,
+mixed changes and legacy entries without provenance cannot support a step.
+The original five reported outcomes remain part of the historical record.
+
+Check `calibration` in the cycle report for the eligible count
+(`escalations`), `declinedAtTierTwo`, `declineRate` (null without evidence),
+`excluded` counts by reason, and the threshold before, proposed and after.
+Errors and cases that never reached tier two fall outside this comparison.
+The review adds no entry to the restraint ledger.
+
+**Limits.** This measures disagreement between tiers. A model can depart
+from the suggested threshold, repeated observations can be correlated and
+tier two never sees missed escalations. The policy cannot estimate accuracy
+or the impact of raising the threshold on public safety. The review assumes
+the usual raise-only history and uses the journal window returned by the store.
+
+Run the synthetic regression cases offline with
+`python -m pytest -q tests/test_calibrate_outcomes.py tests/test_calibration.py`.
 
 ## The metric-gaming line
 

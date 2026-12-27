@@ -114,6 +114,8 @@ class Actor:
             # decided, so dropping the label here would lose it on the only
             # entries where it is interesting.
             decided_by=t1.get("decidedBy"),
+            reports_311_bar=t1.get("reports311Bar"),
+            reports_311_change=t1.get("reports311Change"),
         )
 
         projected = Cost.for_tiers("tier2")

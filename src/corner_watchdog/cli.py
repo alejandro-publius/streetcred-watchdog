@@ -20,6 +20,7 @@ import json
 import sys
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from . import doctor as doctor_mod
 from . import inject as inject_mod
@@ -119,6 +120,10 @@ async def _run_cycles(args: argparse.Namespace) -> int:
 
     corners = await _ensure_watched(Path(args.watched), args.count, args.origin)
 
+    # Cycle numbers restart on each command. Give the invocation its own
+    # identity so independent runs keep separate outboxes and evidence.
+    # Retries of an envelope retain the same run ID.
+    invocation = uuid4().hex
     reports = []
     for i in range(1, args.cycles + 1):
         _p("")
@@ -127,7 +132,7 @@ async def _run_cycles(args: argparse.Namespace) -> int:
             corners,
             state_dir=state_dir,
             outbox_dir=args.outbox,
-            run_id=f"cycle-{i}",
+            run_id=f"cycle-{i}-{invocation}",
             trigger="manual",
             fetcher=injection.fetcher if injection else None,
             action_budget=injection.action_budget if injection else None,

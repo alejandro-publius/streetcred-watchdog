@@ -360,6 +360,19 @@ class Observer:
                 continue
 
             result.escalated += 1
+            # Require 311 to be the sole change. Compare the
+            # counts directly because the delta floors collision decreases
+            # at zero. Never infer the signal from a model's prose.
+            if (
+                verdict.basis == "triage" and not verdict.by_rule
+                and old is not None and delta.reports_311_change
+                and replace(old.counts, reports_311_3y=snapshot.counts.reports_311_3y) == snapshot.counts
+            ):
+                verdict = replace(
+                    verdict,
+                    reports_311_bar=calibration.reports_311_jump,
+                    reports_311_change=delta.reports_311_change,
+                )
             await self.bus.publish(
                 {
                     "ts": _now(),
